@@ -1,0 +1,95 @@
+name: copy-tags-releases
+# Copies tags and releases (with every file) from the old private repositories into the new ones.
+# Only creates: never deletes or overwrites; anything already there is skipped; every file is
+# checked by size. Public repository, so the log shows counts only and every repository name is masked.
+#
+# Secrets (Settings > Secrets and variables > Actions):
+#   OLD_TOKEN: can READ Bhagirath-10/Game-Auto-2 and Bhagirath-10/Action-Auto-2
+#   NEW_TOKEN: can READ 4BornGithub/Nexora_AI and WRITE 4BornGithub/TapFlow_Server, TapFlow_Builds, TapFlow_Archive
+# Start: push copy-run.txt with "dry" (only counts) or "go" (does it), or Actions > Run workflow.
+on:
+  push:
+    branches: [main]
+    paths: [copy-run.txt]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "dry or go"
+        default: dry
+permissions:
+  contents: read
+concurrency:
+  group: copy-tags-releases
+  cancel-in-progress: false
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      OLD_TOKEN: ${{ secrets.OLD_TOKEN }}
+      NEW_TOKEN: ${{ secrets.NEW_TOKEN }}
+      INPUT_MODE: ${{ github.event.inputs.mode }}
+    steps:
+      - name: Copy
+        shell: bash
+        run: |
+          set -euo pipefail
+          # old repository | new repository | tag prefix | token that reads the old repository
+          PAIRS=(
+            "Bhagirath-10/Game-Auto-2|4BornGithub/TapFlow_Server||OLD_TOKEN"
+            "Bhagirath-10/Action-Auto-2|4BornGithub/TapFlow_Builds||OLD_TOKEN"
+            "4BornGithub/Nexora_AI|4BornGithub/TapFlow_Archive|old-app-1/|NEW_TOKEN"
+          )
+          for p in "${PAIRS[@]}"; do IFS='|' read -r a b _ _ <<<"$p"; for x in "$a" "$b" "${a#*/}" "${b#*/}"; do echo "::add-mask::$x"; done; done
+          [ -n "$OLD_TOKEN" ] && [ -n "$NEW_TOKEN" ] || { echo "::error::add the secrets OLD_TOKEN and NEW_TOKEN"; exit 1; }
+          MODE="${INPUT_MODE:-}"
+          if [ -z "$MODE" ]; then MODE="$(curl -sf "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/copy-run.txt" | head -1 | tr -dc 'a-z')"; fi
+          [ "$MODE" = go ] && DRY=0 || DRY=1
+          echo "mode: $([ $DRY = 1 ] && echo dry || echo go)"
+          W="$(mktemp -d)"; problems=0; k=0
+          for p in "${PAIRS[@]}"; do
+            IFS='|' read -r OLD NEW PREFIX TOKVAR <<<"$p"; SRC="${!TOKVAR}"
+            echo "--- pair $((++k))"
+            GH_TOKEN="$SRC" gh api "repos/$OLD" --silent || { echo "::error::pair $k: cannot read the old repository"; problems=$((problems+1)); continue; }
+            [ "$(GH_TOKEN="$NEW_TOKEN" gh api "repos/$NEW" --jq .permissions.push)" = true ] || { echo "::error::pair $k: cannot write the new repository"; problems=$((problems+1)); continue; }
+            g="$W/g.git"; rm -rf "$g"; git init -q --bare "$g"
+            git -C "$g" fetch -q "https://x-access-token:${SRC}@github.com/$OLD.git" '+refs/tags/*:refs/tags/*' '+refs/heads/*:refs/old/*'
+            have="$(git ls-remote --tags "https://x-access-token:${NEW_TOKEN}@github.com/$NEW.git" | awk '{print $2}')"
+            specs=(); for t in $(git -C "$g" for-each-ref --format='%(refname:short)' refs/tags); do
+              grep -qxF "refs/tags/$PREFIX$t" <<<"$have" || specs+=("refs/tags/$t:refs/tags/$PREFIX$t"); done
+            echo "tags to add: ${#specs[@]}"
+            if [ "$DRY" = 0 ] && [ ${#specs[@]} -gt 0 ]; then
+              git -C "$g" push -q "https://x-access-token:${NEW_TOKEN}@github.com/$NEW.git" "${specs[@]}" || { echo "::error::pair $k: tag push failed"; problems=$((problems+1)); continue; }
+            fi
+            GH_TOKEN="$SRC" gh api "repos/$OLD/releases?per_page=100" --paginate | jq -s 'add // []' > "$W/rel.json"
+            GH_TOKEN="$NEW_TOKEN" gh api "repos/$NEW/releases?per_page=100" --paginate | jq -s 'add // []' > "$W/have.json"
+            n=$(jq length "$W/rel.json"); made=0; skipped=0
+            for i in $(seq 0 $((n-1))); do
+              r="$(jq ".[$i]" "$W/rel.json")"; tag="$(jq -r .tag_name <<<"$r")"; ntag="$PREFIX$tag"
+              if jq -e --arg t "$ntag" 'any(.[]; .tag_name==$t)' "$W/have.json" >/dev/null; then skipped=$((skipped+1)); continue; fi
+              [ "$DRY" = 1 ] && { made=$((made+1)); continue; }
+              d="$W/r"; rm -rf "$d"; mkdir -p "$d"; jq -r '.body // ""' <<<"$r" > "$W/notes.md"
+              flags=(--title "$(jq -r '.name // .tag_name' <<<"$r")" --notes-file "$W/notes.md" --latest=false)
+              [ "$(jq -r .prerelease <<<"$r")" = true ] && flags+=(--prerelease)
+              [ "$(jq -r .draft <<<"$r")" = true ] && flags+=(--draft)
+              if git -C "$g" show-ref -q --verify "refs/tags/$tag"; then flags+=(--verify-tag)
+              else tgt="$(jq -r .target_commitish <<<"$r")"; git -C "$g" show-ref -q --verify "refs/old/$tgt" && tgt="$PREFIX$tgt"; flags+=(--target "$tgt"); fi
+              files=(); bad=0
+              while IFS=$'\t' read -r id name size; do
+                [ -n "$id" ] || continue
+                GH_TOKEN="$SRC" gh api -H "Accept: application/octet-stream" "repos/$OLD/releases/assets/$id" > "$d/$name"
+                [ "$(stat -c %s "$d/$name")" = "$size" ] || bad=1
+                files+=("$d/$name")
+              done < <(jq -r '.assets[] | [.id, .name, .size] | @tsv' <<<"$r")
+              [ $bad = 0 ] || { echo "::error::pair $k release #$i: a download had the wrong size"; problems=$((problems+1)); continue; }
+              GH_TOKEN="$NEW_TOKEN" gh release create "$ntag" "${files[@]}" -R "$NEW" "${flags[@]}" >/dev/null 2>&1 || { echo "::error::pair $k release #$i: could not create"; problems=$((problems+1)); continue; }
+              want="$(jq -r '[.assets[] | "\(.name) \(.size)"] | sort | join(",")' <<<"$r")"
+              rid="$(GH_TOKEN="$NEW_TOKEN" gh api "repos/$NEW/releases?per_page=100" --paginate | jq -s -r --arg t "$ntag" 'add | map(select(.tag_name==$t)) | .[0].id')"
+              got="$(GH_TOKEN="$NEW_TOKEN" gh api "repos/$NEW/releases/$rid" --jq '[.assets[] | "\(.name) \(.size)"] | sort | join(",")')"
+              [ "$want" = "$got" ] || { echo "::error::pair $k release #$i: files differ after upload"; problems=$((problems+1)); }
+              made=$((made+1)); rm -rf "$d"
+            done
+            echo "releases: $n in old, $skipped already there, $made $([ $DRY = 1 ] && echo 'to add' || echo added)"
+          done
+          echo "problems: $problems"
+          [ "$problems" = 0 ]
