@@ -1,2 +1,2 @@
-hours 12
-label owner-test
+hours 4
+label pack1302-test
