@@ -1,7 +1,13 @@
-run: https://github.com/Bhagirath-10/Flow/actions/runs/50263122425
-at: 2026-12-18T09:10:29Z  commit: beb7b61825a8
+run: https://github.com/Bhagirath-10/Flow/actions/runs/50266188791
+at: 2026-12-18T09:33:51Z  commit: 87a212c620b5
 
-release space 1.3.2 (10302): FAILED
+release space 1.3.2 (10302): done
 source commit: 8dedd167ed5a
-unit tests: 0 run, 0 failed
-build: FAILED (full log: ci-logs/release/20261218-091027-50263122425-build.txt)
+unit tests: 299 run, 0 failed
+build: done
+check: com.tapflow.space 1.3.2 (10302), signed with the app's key: OK
+sha256: d297101850ed03c3313d2715787d95abba955482eed0d92fbbe9c4866ac50b44, 4677292 bytes
+space-latest.json: {"version":"1.3.2","code":10302,"url":"https://github.com/Bhagirath-10/Flow/releases/download/space-v1.3.2/TapFlow-Space-1.3.2.apk","sha256":"d297101850ed03c3313d2715787d95abba955482eed0d92fbbe9c4866ac50b44","size":4677292}
+published: space-v1.3.2 (TapFlow-Space-1.3.2.apk)
+stable link: https://github.com/Bhagirath-10/Flow/releases/download/APK/TapFlow-Space.apk
+older releases: none
