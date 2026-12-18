@@ -1,0 +1,6 @@
+run: https://github.com/Bhagirath-10/Flow/actions/runs/50290903924
+at: 2026-12-18T12:06:40Z  commit: 5e79c8b116a3
+
+logic pack v1301 (all=1): FAILED
+source commit: 74ad96eea7b8
+tests and compile: FAILED (full log: ci-logs/logic/20261218-120638-50290903924-build.txt)
