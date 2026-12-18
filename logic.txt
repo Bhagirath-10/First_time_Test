@@ -1,12 +1,12 @@
-run: https://github.com/Bhagirath-10/Flow/actions/runs/50292575532
-at: 2026-12-18T12:20:10Z  commit: fbb9a76d189e
+run: https://github.com/Bhagirath-10/Flow/actions/runs/50303313601
+at: 2026-12-18T13:24:11Z  commit: 7447c27c95c6
 
-logic pack v1301 (all=1): done
-source commit: 74ad96eea7b8
+logic pack v1302 (all=1): done
+source commit: cffe89996b77
 screen tests' Android runtimes: fetched and checked
 tests and compile: done
-pack: made (renamed: 1, strings encrypted: 1), 2941802 bytes
+pack: made (renamed: 1, strings encrypted: 1), 2943398 bytes
 signature: verified with a key the app trusts
-links: every app class the pack calls is in the app phones run and in this build
-upload: v1301 is the canary version (the canary phones run it at their next Start)
-to everyone: v1301 (every phone runs it at its next Start)
+links: checked against this build only (the app phones run could not be downloaded)
+upload: v1302 is the canary version (the canary phones run it at their next Start)
+to everyone: v1302 (every phone runs it at its next Start)
