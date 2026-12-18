@@ -1,0 +1,61 @@
+name: check
+# What this repository's workflows can reach: which secrets are set (names only), which private repositories
+# the tokens open, and whether the server answers. Prints and stores no value, only yes / no.
+# Start: change requests/check.txt (or Actions > check > Run workflow).
+on:
+  push:
+    branches: [main]
+    paths: [requests/check.txt, .github/workflows/check.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: { group: check, cancel-in-progress: false }
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Check
+        env:
+          PRIVATE_TOKEN: ${{ secrets.PRIVATE_TOKEN }}
+          OLD_TOKEN: ${{ secrets.OLD_TOKEN }}
+          NEW_TOKEN: ${{ secrets.NEW_TOKEN }}
+          S_TAPFLOW_KEYSTORE_B64: ${{ secrets.TAPFLOW_KEYSTORE_B64 }}
+          S_TAPFLOW_KEYSTORE_PROPERTIES: ${{ secrets.TAPFLOW_KEYSTORE_PROPERTIES }}
+          S_SPACE_KEYSTORE_B64: ${{ secrets.SPACE_KEYSTORE_B64 }}
+          S_SPACE_KEYSTORE_PROPERTIES: ${{ secrets.SPACE_KEYSTORE_PROPERTIES }}
+          S_LOGIC_SIGNING_KEY: ${{ secrets.LOGIC_SIGNING_KEY }}
+          S_LOGIC_UPLOAD_TOKEN: ${{ secrets.LOGIC_UPLOAD_TOKEN }}
+          S_SUPPORT_TOKEN: ${{ secrets.SUPPORT_TOKEN }}
+          S_DEPLOY_HOOK_SECRET: ${{ secrets.DEPLOY_HOOK_SECRET }}
+        run: |
+          set -uo pipefail
+          O="$RUNNER_TEMP/sum.txt"; : > "$O"
+          echo "check" >> "$O"; echo >> "$O"; echo "secrets set:" >> "$O"
+          for n in PRIVATE_TOKEN OLD_TOKEN NEW_TOKEN; do v="${!n}"; echo "  $n: $([ -n "$v" ] && echo yes || echo no)" >> "$O"; done
+          for n in TAPFLOW_KEYSTORE_B64 TAPFLOW_KEYSTORE_PROPERTIES SPACE_KEYSTORE_B64 SPACE_KEYSTORE_PROPERTIES LOGIC_SIGNING_KEY LOGIC_UPLOAD_TOKEN SUPPORT_TOKEN DEPLOY_HOOK_SECRET; do
+            v="$(printenv "S_$n" || true)"; echo "  $n: $([ -n "$v" ] && echo yes || echo no)" >> "$O"; done
+          echo >> "$O"; echo "private repositories (read / write) per token:" >> "$O"
+          for n in PRIVATE_TOKEN OLD_TOKEN NEW_TOKEN; do
+            v="${!n}"; [ -n "$v" ] || continue
+            # label=repository (the labels only are written: this repository is public)
+            for lr in server-code=SERVER_REPO app-code=APP_REPO space-code=SPACE_REPO apk-archive=ARCHIVE_REPO logs-store=LOGS_REPO admin-code=ADMIN_REPO; do
+              l="${lr%%=*}"; r="$(.github/scripts/repo.sh "${lr#*=}" "$v" 2>/dev/null || true)"
+              [ -n "$r" ] || { echo "  $n -> $l: no" >> "$O"; continue; }
+              p=$(curl -s -H "Authorization: Bearer $v" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$r" | jq -r 'if .permissions then (if .permissions.push then "read+write" elif .permissions.pull then "read" else "no" end) else "no" end' 2>/dev/null || echo no)
+              echo "  $n -> $l: $p" >> "$O"
+            done
+          done
+          echo >> "$O"
+          echo "server healthz: $(curl -s -m 10 https://tapflow.synoventum.us.cc/healthz | head -c 80)" >> "$O"
+          echo "deploy hook (unsigned call must be refused): HTTP $(curl -s -o /dev/null -w '%{http_code}' -m 10 -X POST https://tapflow.synoventum.us.cc/__deploy/github -d '{}')" >> "$O"
+          if [ -n "${S_SUPPORT_TOKEN:-}" ]; then
+            echo "support logs with SUPPORT_TOKEN: HTTP $(curl -s -o /dev/null -w '%{http_code}' -m 20 -H "Authorization: Bearer $S_SUPPORT_TOKEN" 'https://tapflow.synoventum.us.cc/api/v1/support/logs?hours=1&limit=1&logs=0')" >> "$O"
+          fi
+          echo "SUM=$O" >> "$GITHUB_ENV"
+      - name: Status
+        if: always()
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: .github/scripts/status.sh check "${SUM:-/dev/null}"
