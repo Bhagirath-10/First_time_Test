@@ -1,0 +1,152 @@
+name: logic
+# The bot's logic pack (android-app/app/src/logic of TapFlow's private code), built, signed and uploaded to the game
+# server: first to the canary phones only; to every phone when the request says "all 1". Before anything is uploaded
+# the pack is checked against the APK phones run and against this build's APK (every app class it calls exists), and
+# its signature against the keys the app trusts. The build's output goes to the private logs store; the result to the
+# branch "status" (logic.txt).
+#
+# Start: change requests/logic.txt (or Actions > logic > Run workflow). Its lines:
+#   ref <branch or commit of TapFlow's private code>
+#   version <pack number>          above every pack before it
+#   all 0 | 1                      1: given to every phone at once (else the canary phones only)
+on:
+  push:
+    branches: [main]
+    paths: [requests/logic.txt]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: { group: logic, cancel-in-progress: false }
+jobs:
+  pack:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      PRIVATE_TOKEN: ${{ secrets.PRIVATE_TOKEN }}
+      NEW_TOKEN: ${{ secrets.NEW_TOKEN }}
+      OLD_TOKEN: ${{ secrets.OLD_TOKEN }}
+      BACKEND_URL: https://tapflow.synoventum.us.cc
+      SUM: /tmp/flow-summary.txt
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Request
+        id: req
+        run: |
+          set -euo pipefail
+          f=requests/logic.txt
+          REF=$(sed -n 's/^ref  *//p' $f | head -1); V=$(sed -n 's/^version  *//p' $f | head -1); ALL=$(sed -n 's/^all  *//p' $f | head -1)
+          echo "$REF" | grep -Eq '^[A-Za-z0-9._/-]{1,120}$' || { echo "::error::bad ref"; exit 1; }
+          echo "$V" | grep -Eq '^[0-9]{4,6}$' || { echo "::error::bad version"; exit 1; }
+          case "${ALL:-0}" in 0|1) ;; *) echo "::error::all must be 0 or 1"; exit 1;; esac
+          { echo "ref=$REF"; echo "version=$V"; echo "all=${ALL:-0}"; } >> "$GITHUB_OUTPUT"
+          printf 'logic pack v%s (all=%s): started\n' "$V" "${ALL:-0}" > "$SUM"
+
+      - name: Private repositories
+        run: |
+          set -euo pipefail
+          .github/scripts/pick.sh APP_REPO SRC
+          .github/scripts/pick.sh LOGS_REPO LOGS write
+
+      - name: Private code at the ref
+        env: { REF: "${{ steps.req.outputs.ref }}" }
+        run: |
+          set -euo pipefail
+          mkdir src && cd src && git init -q
+          git fetch -q --depth 1 "https://x-access-token:${SRC_TOKEN}@github.com/${SRC_REPO}.git" "$REF" 2>/dev/null || { echo "::error::the ref was not found in the app's code"; exit 1; }
+          git checkout -q FETCH_HEAD
+          echo "source commit: $(git rev-parse --short=12 HEAD)" | tee -a "$SUM"
+
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.14.3" }
+
+      - name: Unit tests and compile (output kept private)
+        run: |
+          set -uo pipefail
+          L="$RUNNER_TEMP/build.txt"
+          if (cd src/android-app && gradle --no-daemon --console=plain testFullReleaseUnitTest assembleFullRelease :app:logicLibs) > "$L" 2>&1; then
+            echo "tests and compile: done" | tee -a "$SUM"
+          else
+            echo "tests and compile: FAILED (full log: $(.github/scripts/private-log.sh "$L" build))" | tee -a "$SUM"; exit 1
+          fi
+
+      - name: Pack and sign
+        env:
+          SIGNING_KEY: ${{ secrets.LOGIC_SIGNING_KEY }}
+          V: ${{ steps.req.outputs.version }}
+        run: |
+          set -euo pipefail
+          [ -n "$SIGNING_KEY" ] || { echo "::error::LOGIC_SIGNING_KEY is not set"; echo "no LOGIC_SIGNING_KEY secret" >> "$SUM"; exit 1; }
+          umask 077; printf '%s\n' "$SIGNING_KEY" > "$RUNNER_TEMP/logic.pem"
+          cd src
+          OBF=$(head -1 logic-obfuscate.txt 2>/dev/null | tr -dc '01'); ENC=$(head -1 logic-encrypt.txt 2>/dev/null | tr -dc '01')
+          OBFUSCATE=${OBF:-0} ENCRYPT_STRINGS=${ENC:-0} scripts/make_logic_pack.sh android-app "$RUNNER_TEMP/pack" "$V" "$RUNNER_TEMP/logic.pem" > "$RUNNER_TEMP/pack.txt" 2>&1 \
+            || { echo "pack: FAILED (log: $(cd "$GITHUB_WORKSPACE" && .github/scripts/private-log.sh "$RUNNER_TEMP/pack.txt" pack))" >> "$SUM"; rm -f "$RUNNER_TEMP/logic.pem"; exit 1; }
+          rm -f "$RUNNER_TEMP/logic.pem"
+          echo "pack: made (renamed: ${OBF:-0}, strings encrypted: ${ENC:-0}), $(stat -c %s "$RUNNER_TEMP/pack/upload.json") bytes" | tee -a "$SUM"
+
+      - name: Check the signature with the keys the app trusts
+        run: |
+          set -euo pipefail
+          SIG=$(jq -r .sig "$RUNNER_TEMP/pack/manifest.json"); SHA=$(jq -r .sha256 "$RUNNER_TEMP/pack/manifest.json")
+          printf '%s' "$SIG" | base64 -d > "$RUNNER_TEMP/sig.bin"; ok=0
+          for K in $(grep -oE '(DEFAULT|SECOND)_PUBLIC_KEY = "[^"]+"' src/android-app/app/src/main/java/com/tapflow/app/Logic.kt | cut -d'"' -f2); do
+            printf '%s' "$K" | base64 -d > "$RUNNER_TEMP/pub.der"
+            openssl pkey -pubin -inform DER -in "$RUNNER_TEMP/pub.der" -out "$RUNNER_TEMP/pub.pem" 2>/dev/null
+            printf '%s' "$SHA" | openssl dgst -sha256 -verify "$RUNNER_TEMP/pub.pem" -signature "$RUNNER_TEMP/sig.bin" >/dev/null 2>&1 && ok=1
+          done
+          [ "$ok" = 1 ] || { echo "signature: WRONG KEY (no key of the app verifies it): nothing uploaded" | tee -a "$SUM"; exit 1; }
+          echo "signature: verified with a key the app trusts" | tee -a "$SUM"
+
+      - name: Check the pack against the app phones run and this build's app
+        run: |
+          set -euo pipefail
+          src/scripts/host_api_keep.sh src/android-app --check src/android-app/app/build/tmp/kotlin-classes/fullRelease > "$RUNNER_TEMP/links.txt" 2>&1 \
+            || { echo "links (host API): FAILED (log: $(.github/scripts/private-log.sh "$RUNNER_TEMP/links.txt" links))" >> "$SUM"; exit 1; }
+          python3 -I src/scripts/check_pack_links.py src/android-app/app/build/outputs/apk/full/release/app-full-release.apk "$RUNNER_TEMP/pack/upload.json" > "$RUNNER_TEMP/links2.txt" 2>&1 \
+            || { echo "links (this build): FAILED (log: $(.github/scripts/private-log.sh "$RUNNER_TEMP/links2.txt" links-build))" >> "$SUM"; exit 1; }
+          H=(-H "x-app-package: com.tapflow.app" -H "x-app-cert: ec89645648bcf8886f747294e17c5aa8dbca63c75d543c4517daedea7bbf1935" -H "x-app-version-code: 99999")
+          URL=$(curl -fsS -m 30 "${H[@]}" "$BACKEND_URL/api/v1/app/latest" | jq -r '.url // empty' || true)
+          if [ -n "$URL" ] && curl -fsSL -m 300 -o "$RUNNER_TEMP/live.apk" "$URL"; then
+            python3 -I src/scripts/check_pack_links.py "$RUNNER_TEMP/live.apk" "$RUNNER_TEMP/pack/upload.json" > "$RUNNER_TEMP/links3.txt" 2>&1 \
+              || { echo "links (the app phones run): FAILED (log: $(.github/scripts/private-log.sh "$RUNNER_TEMP/links3.txt" links-live))" >> "$SUM"; exit 1; }
+            echo "links: every app class the pack calls is in the app phones run and in this build" | tee -a "$SUM"
+          else
+            echo "links: checked against this build only (the app phones run could not be downloaded)" | tee -a "$SUM"
+          fi
+
+      - name: Upload to the game server
+        env:
+          TOKEN: ${{ secrets.LOGIC_UPLOAD_TOKEN }}
+          V: ${{ steps.req.outputs.version }}
+          ALL: ${{ steps.req.outputs.all }}
+        run: |
+          set -euo pipefail
+          [ -n "$TOKEN" ] || { echo "upload: no LOGIC_UPLOAD_TOKEN secret, nothing uploaded" | tee -a "$SUM"; exit 1; }
+          for TRY in 1 2 3 4 5; do
+            CODE=$(curl -sS -m 120 -o "$RUNNER_TEMP/answer.json" -w '%{http_code}' -X PUT "$BACKEND_URL/api/v1/app/logic/packs/$V" \
+              -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" --data-binary @"$RUNNER_TEMP/pack/upload.json" || echo 000)
+            [ "$CODE" = 200 ] && break; [ "$TRY" = 5 ] || sleep 60
+          done
+          [ "$CODE" = 200 ] || { echo "upload: the server answered $CODE ($(jq -r '.error // empty' "$RUNNER_TEMP/answer.json" 2>/dev/null))" | tee -a "$SUM"; exit 1; }
+          echo "upload: v$V is the canary version (the canary phones run it at their next Start)" | tee -a "$SUM"
+          if [ "$ALL" = 1 ]; then
+            for TRY in 1 2 3 4 5; do
+              CODE=$(curl -sS -m 60 -o "$RUNNER_TEMP/all.json" -w '%{http_code}' -X PUT "$BACKEND_URL/api/v1/app/logic/state" \
+                -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" --data "{\"all\": $V}" || echo 000)
+              [ "$CODE" = 200 ] && break; [ "$TRY" = 5 ] || sleep 30
+            done
+            [ "$CODE" = 200 ] || { echo "to everyone: the server answered $CODE" | tee -a "$SUM"; exit 1; }
+            echo "to everyone: v$V (every phone runs it at its next Start)" | tee -a "$SUM"
+          fi
+          sed -i '1s/: started$/: done/' "$SUM"
+
+      - name: Status
+        if: always()
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          grep -q ': done$' "$SUM" 2>/dev/null || sed -i '1s/: started$/: FAILED/' "$SUM" 2>/dev/null || echo "logic: FAILED" > "$SUM"
+          .github/scripts/status.sh logic "$SUM"

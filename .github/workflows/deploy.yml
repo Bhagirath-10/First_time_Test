@@ -1,0 +1,87 @@
+name: deploy
+# Deploys the game server: asks the server's deploy hook (signed with DEPLOY_HOOK_SECRET, as GitHub signs a push)
+# to deploy its branch main. The server does the rest itself, as always: it fetches backend/ from the private code
+# with its own read-only key, runs the tests, backs up the database, switches, checks /healthz and rolls back on
+# failure. This run then waits until /healthz shows the new code (or tells the server did not take it).
+#
+# Start: change requests/deploy.txt (any line), or Actions > deploy > Run workflow.
+# Every 15 minutes it also looks by itself: when main's backend/ differs from what runs, it deploys (once per commit:
+# a commit the server did not take is not asked for again; change requests/deploy.txt to try it again).
+on:
+  push:
+    branches: [main]
+    paths: [requests/deploy.txt]
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: { group: deploy, cancel-in-progress: false }
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PRIVATE_TOKEN: ${{ secrets.PRIVATE_TOKEN }}
+      NEW_TOKEN: ${{ secrets.NEW_TOKEN }}
+      OLD_TOKEN: ${{ secrets.OLD_TOKEN }}
+      SERVER: https://tapflow.synoventum.us.cc
+      SUM: /tmp/flow-summary.txt
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Private code
+        run: .github/scripts/pick.sh SERVER_REPO SRC
+
+      - name: What runs and what main has
+        id: now
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -euo pipefail
+          api() { curl -sf -H "Authorization: Bearer $SRC_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$SRC_REPO/$1"; }
+          tree() { api "git/trees/$1" | jq -r '.tree[] | select(.path == "backend") | .sha'; }
+          MAIN=$(api commits/main | jq -r .sha); MAIN_TREE=$(tree "$MAIN")
+          RUN=$(curl -sf -m 15 "$SERVER/healthz" | jq -r '.version // empty' || true)
+          RUN_TREE=""; [ -n "$RUN" ] && RUN_TREE=$(tree "$(api "commits/$RUN" | jq -r .sha)" 2>/dev/null || true)
+          echo "main=${MAIN:0:12}" >> "$GITHUB_OUTPUT"; echo "running=${RUN:-none}" >> "$GITHUB_OUTPUT"
+          if [ -n "$RUN_TREE" ] && [ "$RUN_TREE" = "$MAIN_TREE" ]; then echo "same=1" >> "$GITHUB_OUTPUT"; else echo "same=0" >> "$GITHUB_OUTPUT"; fi
+          # The commit last asked for by the schedule (branch "status", deploy-asked.txt).
+          LAST=$(curl -sf "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/status/deploy-asked.txt" | tail -1 || true)
+          echo "last=$LAST" >> "$GITHUB_OUTPUT"
+          echo "running ${RUN:-none}, main ${MAIN:0:12}, backend/ the same: $([ -n "$RUN_TREE" ] && [ "$RUN_TREE" = "$MAIN_TREE" ] && echo yes || echo no)"
+
+      - name: Deploy
+        id: go
+        if: >-
+          steps.now.outputs.same == '0' &&
+          (github.event_name != 'schedule' || steps.now.outputs.last != steps.now.outputs.main)
+        env:
+          SECRET: ${{ secrets.DEPLOY_HOOK_SECRET }}
+          MAIN: ${{ steps.now.outputs.main }}
+          WAS: ${{ steps.now.outputs.running }}
+        run: |
+          set -euo pipefail
+          echo "deploy main $MAIN: started" > "$SUM"; echo "running before: $WAS" >> "$SUM"
+          [ -n "$SECRET" ] || { echo "no DEPLOY_HOOK_SECRET secret: nothing asked" >> "$SUM"; exit 1; }
+          BODY='{"ref":"refs/heads/main","source":"deploy workflow"}'
+          SIG="sha256=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | sed 's/^.* //')"
+          CODE=$(curl -s -m 30 -o "$RUNNER_TEMP/hook.txt" -w '%{http_code}' -X POST "$SERVER/__deploy/github" \
+            -H "Content-Type: application/json" -H "X-GitHub-Event: push" -H "X-Hub-Signature-256: $SIG" --data "$BODY" || echo 000)
+          echo "hook: HTTP $CODE $(head -c 40 "$RUNNER_TEMP/hook.txt")" | tee -a "$SUM"
+          [ "$CODE" = 202 ] || exit 1
+          # Recorded at once, so the schedule asks for this commit only once.
+          printf '%s\n' "$MAIN" > "$RUNNER_TEMP/asked.txt"; GH_TOKEN="${{ github.token }}" .github/scripts/status.sh deploy-asked "$RUNNER_TEMP/asked.txt" >/dev/null
+          # The server's deploy: tests, backup, switch, health check (usually 2 to 8 minutes).
+          for i in $(seq 1 60); do
+            sleep 20
+            V=$(curl -sf -m 10 "$SERVER/healthz" | jq -r '.version // empty' || true)
+            if [ "$V" = "$MAIN" ]; then echo "running now: $V (deployed)" | tee -a "$SUM"; sed -i '1s/: started$/: done/' "$SUM"; exit 0; fi
+          done
+          echo "running after 20 minutes: ${V:-no answer} (the server did not take $MAIN: its deploy log says why)" | tee -a "$SUM"; exit 1
+
+      - name: Status
+        if: always() && steps.go.outcome != 'skipped'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          grep -q ': done$' "$SUM" 2>/dev/null || sed -i '1s/: started$/: FAILED/' "$SUM" 2>/dev/null || echo "deploy: FAILED" > "$SUM"
+          .github/scripts/status.sh deploy "$SUM"

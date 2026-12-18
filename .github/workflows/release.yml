@@ -1,0 +1,215 @@
+name: release
+# Builds TapFlow or TapFlow Space from its private code, signs it, checks it, and publishes it here (public): the
+# phones update themselves from these releases. Only the newest APK of each app stays here; the one before is
+# moved to the private APK archive first. Nothing private is printed: the build's output goes to the private logs
+# store, this run shows only the steps, and the result is written to the branch "status" (release.txt).
+#
+# Start: change requests/release.txt (or Actions > release > Run workflow). Its lines:
+#   app tapflow | space
+#   ref <branch or commit of the app's private code>
+#   version <name> <code>          e.g. version 2.3.2 20302 / version 1.3.2 10302
+#   min <code>                     (TapFlow Space only, optional) the lowest version still allowed (space-latest.json)
+#
+# Where the phones look:
+#   TapFlow       the game server reads the newest "phone-v<name>" release (asset TapFlow-<name>.apk);
+#                 stable link: releases/latest/download/TapFlow.apk
+#   TapFlow Space the app reads releases/download/APK/space-latest.json (and the "space-v<name>" releases);
+#                 stable link: releases/download/APK/TapFlow-Space.apk
+on:
+  push:
+    branches: [main]
+    paths: [requests/release.txt]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: { group: release, cancel-in-progress: false }
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      PRIVATE_TOKEN: ${{ secrets.PRIVATE_TOKEN }}
+      NEW_TOKEN: ${{ secrets.NEW_TOKEN }}
+      OLD_TOKEN: ${{ secrets.OLD_TOKEN }}
+      SUM: /tmp/flow-summary.txt
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      - name: Request
+        id: req
+        run: |
+          set -euo pipefail
+          f=requests/release.txt
+          APP=$(sed -n 's/^app  *//p' $f | head -1); REF=$(sed -n 's/^ref  *//p' $f | head -1)
+          read -r NAME CODE <<< "$(sed -n 's/^version  *//p' $f | head -1)"
+          MIN=$(sed -n 's/^min  *//p' $f | head -1)
+          case "$APP" in tapflow|space) ;; *) echo "::error::app must be tapflow or space"; exit 1;; esac
+          echo "$REF" | grep -Eq '^[A-Za-z0-9._/-]{1,120}$' || { echo "::error::bad ref"; exit 1; }
+          echo "$NAME" | grep -Eq '^[0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,2}$' || { echo "::error::bad version name"; exit 1; }
+          IFS=. read -r A B C <<< "$NAME"
+          if [ "$APP" = tapflow ]; then WANT=$((20000 + B * 100 + C)); [ "$A" = 2 ] || { echo "::error::TapFlow versions are 2.x"; exit 1; }
+          else WANT=$((A * 10000 + B * 100 + C)); fi
+          [ "$CODE" = "$WANT" ] || { echo "::error::version code $CODE does not match $NAME (expected $WANT)"; exit 1; }
+          [ -z "$MIN" ] || echo "$MIN" | grep -Eq '^[0-9]{1,9}$' || { echo "::error::bad min"; exit 1; }
+          { echo "app=$APP"; echo "ref=$REF"; echo "name=$NAME"; echo "code=$CODE"; echo "min=$MIN"; } >> "$GITHUB_OUTPUT"
+          if [ "$APP" = tapflow ]; then
+            { echo "tag=phone-v$NAME"; echo "title=TapFlow $NAME"; echo "file=TapFlow-$NAME.apk"; echo "stable=TapFlow.apk"
+              echo "pkg=com.tapflow.app"; echo "cert=ec89645648bcf8886f747294e17c5aa8dbca63c75d543c4517daedea7bbf1935"; echo "prefix=phone-v"; } >> "$GITHUB_OUTPUT"
+          else
+            { echo "tag=space-v$NAME"; echo "title=TapFlow Space $NAME"; echo "file=TapFlow-Space-$NAME.apk"; echo "stable=TapFlow-Space.apk"
+              echo "pkg=com.tapflow.space"; echo "cert=2c5346c5b2b79ef2a380059af3c192b1e79dfc15ed333e3d27ff44da9b8762fb"; echo "prefix=space-v"; } >> "$GITHUB_OUTPUT"
+          fi
+          printf 'release %s %s (%s): started\n' "$APP" "$NAME" "$CODE" > "$SUM"
+
+      - name: Private repositories
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.req.outputs.app }}" = tapflow ]; then .github/scripts/pick.sh APP_REPO SRC; else .github/scripts/pick.sh SPACE_REPO SRC; fi
+          .github/scripts/pick.sh ARCHIVE_REPO ARCHIVE write
+          .github/scripts/pick.sh LOGS_REPO LOGS write
+
+      - name: Private code at the ref
+        env: { REF: "${{ steps.req.outputs.ref }}" }
+        run: |
+          set -euo pipefail
+          mkdir src && cd src && git init -q
+          git fetch -q --depth 1 "https://x-access-token:${SRC_TOKEN}@github.com/${SRC_REPO}.git" "$REF" 2>/dev/null || { echo "::error::the ref was not found in the app's code"; exit 1; }
+          git checkout -q FETCH_HEAD
+          echo "source commit: $(git rev-parse --short=12 HEAD)" | tee -a "$SUM"
+
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.14.3" }
+
+      - name: Signing key
+        env:
+          T_JKS: ${{ secrets.TAPFLOW_KEYSTORE_B64 }}
+          T_PROPS: ${{ secrets.TAPFLOW_KEYSTORE_PROPERTIES }}
+          S_JKS: ${{ secrets.SPACE_KEYSTORE_B64 }}
+          S_PROPS: ${{ secrets.SPACE_KEYSTORE_PROPERTIES }}
+        run: |
+          set -euo pipefail
+          K="$RUNNER_TEMP/sign"; mkdir -m 700 "$K"
+          if [ "${{ steps.req.outputs.app }}" = tapflow ]; then J="$T_JKS"; P="$T_PROPS"; else J="$S_JKS"; P="$S_PROPS"; fi
+          [ -n "$J" ] && [ -n "$P" ] || { echo "::error::the signing key secrets of this app are not set"; echo "no signing key secrets" >> "$SUM"; exit 1; }
+          printf '%s' "$J" | base64 -d > "$K/release.jks"
+          printf '%s\n' "$P" | grep -v '^storeFile=' > "$K/release.properties"; echo "storeFile=release.jks" >> "$K/release.properties"
+          chmod 600 "$K"/*
+          echo "SIGNING_PROPS=$K/release.properties" >> "$GITHUB_ENV"
+
+      - name: Tests and signed build (output kept private)
+        env:
+          APP: ${{ steps.req.outputs.app }}
+          NAME: ${{ steps.req.outputs.name }}
+          CODE: ${{ steps.req.outputs.code }}
+        run: |
+          set -uo pipefail
+          L="$RUNNER_TEMP/build.txt"; ok=1
+          if [ "$APP" = tapflow ]; then
+            cd src/android-app
+            { gradle --no-daemon --console=plain :app:testFullDebugUnitTest &&
+              TAPFLOW_SIGNING="$SIGNING_PROPS" VERSION_NAME="$NAME" VERSION_CODE="$CODE" LOGIC_FLOOR=1300 BACKEND_URL=https://tapflow.synoventum.us.cc \
+                gradle --no-daemon --console=plain -PstringEncrypt=true :app:assembleFullRelease; } > "$L" 2>&1 || ok=0
+            OUT=app/build/outputs/apk/full/release/app-full-release.apk
+          else
+            cd src
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.13846066" > /dev/null 2>&1 || true
+            { gradle --no-daemon --console=plain :app:testDebugUnitTest :core:data:testDebugUnitTest :core:model:test :Bcore:testDebugUnitTest &&
+              SPACE_SIGNING="$SIGNING_PROPS" gradle --no-daemon --console=plain -PversionCode="$CODE" -PversionName="$NAME" -Pqa=false -PstringEncrypt=true :app:assembleRelease; } > "$L" 2>&1 || ok=0
+            OUT="app/build/outputs/apk/release/TapFlow-Space-$NAME-release-universal.apk"
+          fi
+          X=$(find . -path '*/test-results/*' -name 'TEST-*.xml' 2>/dev/null)
+          T=$(for x in $X; do head -c 2000 "$x" | grep -o 'tests="[0-9]*"' | head -1; done | tr -dc '0-9\n' | awk '{s+=$1} END {print s+0}')
+          F=$(for x in $X; do head -c 2000 "$x" | grep -oE '(failures|errors)="[0-9]*"' | head -2; done | tr -dc '0-9\n' | awk '{s+=$1} END {print s+0}')
+          echo "unit tests: ${T:-0} run, ${F:-0} failed" | tee -a "$SUM"
+          if [ "$ok" = 1 ] && [ -f "$OUT" ]; then
+            cp "$OUT" "$RUNNER_TEMP/app.apk"; echo "build: done" | tee -a "$SUM"
+          else
+            echo "build: FAILED (full log: $(cd "$GITHUB_WORKSPACE" && .github/scripts/private-log.sh "$L" build))" | tee -a "$SUM"; exit 1
+          fi
+          rm -rf "$RUNNER_TEMP/sign"
+
+      - name: Check the APK (package, version, signing key)
+        env:
+          PKG: ${{ steps.req.outputs.pkg }}
+          CODE: ${{ steps.req.outputs.code }}
+          NAME: ${{ steps.req.outputs.name }}
+          CERT: ${{ steps.req.outputs.cert }}
+        run: |
+          set -euo pipefail
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"; A="$RUNNER_TEMP/app.apk"
+          B="$("$BT/aapt2" dump badging "$A" | head -1)"
+          echo "$B" | grep -q "name='$PKG' versionCode='$CODE' versionName='$NAME'" || { echo "::error::not $PKG $NAME ($CODE): $B"; echo "check: WRONG package or version" >> "$SUM"; exit 1; }
+          G="$("$BT/apksigner" verify --print-certs "$A" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          [ "$G" = "$CERT" ] || { echo "::error::signed with another key ($G)"; echo "check: WRONG signing key" >> "$SUM"; exit 1; }
+          echo "check: $PKG $NAME ($CODE), signed with the app's key: OK" | tee -a "$SUM"
+          echo "sha256: $(sha256sum "$A" | cut -c1-64), $(stat -c %s "$A") bytes" | tee -a "$SUM"
+
+      - name: Publish here (public)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP: ${{ steps.req.outputs.app }}
+          TAG: ${{ steps.req.outputs.tag }}
+          TITLE: ${{ steps.req.outputs.title }}
+          FILE: ${{ steps.req.outputs.file }}
+          STABLE: ${{ steps.req.outputs.stable }}
+          NAME: ${{ steps.req.outputs.name }}
+          CODE: ${{ steps.req.outputs.code }}
+          MIN: ${{ steps.req.outputs.min }}
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/pub"; mkdir "$D"; cp "$RUNNER_TEMP/app.apk" "$D/$FILE"
+          SHA="$(sha256sum "$D/$FILE" | cut -c1-64)"; SIZE="$(stat -c %s "$D/$FILE")"
+          (cd "$D" && sha256sum "$FILE" > SHA256SUMS)
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "::error::$TAG is already published"; echo "publish: $TAG already exists" >> "$SUM"; exit 1; fi
+          if [ "$APP" = tapflow ]; then
+            cp "$D/$FILE" "$D/$STABLE"
+            gh release create "$TAG" --title "$TITLE" --notes "TapFlow $NAME ($CODE). Download: TapFlow.apk" --latest "$D/$FILE" "$D/$STABLE" "$D/SHA256SUMS"
+          else
+            gh release create "$TAG" --title "$TITLE" --notes "TapFlow Space $NAME ($CODE)." --latest=false "$D/$FILE" "$D/SHA256SUMS"
+            # The fixed release "APK": space-latest.json (what TapFlow Space reads) and the stable download.
+            gh release view APK >/dev/null 2>&1 || gh release create APK --title "TapFlow Space (latest)" --notes "The newest TapFlow Space: TapFlow-Space.apk" --latest=false
+            OLDMIN=""; gh release download APK -p space-latest.json -D "$RUNNER_TEMP/old" 2>/dev/null && OLDMIN="$(jq -r '.minCode // empty' "$RUNNER_TEMP/old/space-latest.json")"
+            M="${MIN:-$OLDMIN}"
+            jq -n --arg v "$NAME" --argjson c "$CODE" --arg u "https://github.com/${GITHUB_REPOSITORY}/releases/download/$TAG/$FILE" \
+              --arg s "$SHA" --argjson z "$SIZE" --arg m "$M" '{version: $v, code: $c, url: $u, sha256: $s, size: $z} + (if $m == "" then {} else {minCode: ($m | tonumber)} end)' > "$D/space-latest.json"
+            cp "$D/$FILE" "$D/$STABLE"
+            gh release upload APK "$D/$STABLE" "$D/space-latest.json" --clobber
+            echo "space-latest.json: $(jq -c . "$D/space-latest.json")" | tee -a "$SUM"
+          fi
+          echo "published: $TAG ($FILE)" | tee -a "$SUM"
+          echo "stable link: https://github.com/${GITHUB_REPOSITORY}/releases/$([ "$APP" = tapflow ] && echo latest/download || echo download/APK)/$STABLE" | tee -a "$SUM"
+
+      - name: Older releases of this app to the private archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.req.outputs.tag }}
+          PREFIX: ${{ steps.req.outputs.prefix }}
+        run: |
+          set -euo pipefail
+          N=0
+          for OLD in $(gh release list --limit 100 --json tagName -q '.[].tagName' | grep "^$PREFIX" | grep -vx "$TAG" || true); do
+            W="$RUNNER_TEMP/old-$OLD"; mkdir -p "$W"
+            gh release download "$OLD" -D "$W"
+            if ! GH_TOKEN="$ARCHIVE_TOKEN" gh release view "$OLD" -R "$ARCHIVE_REPO" >/dev/null 2>&1; then
+              GH_TOKEN="$ARCHIVE_TOKEN" gh release create "$OLD" -R "$ARCHIVE_REPO" --title "$OLD" --notes "Moved from the public repository." --latest=false "$W"/*
+            fi
+            # Every file must be in the archive, at the same size, before the public one goes.
+            for F in "$W"/*; do
+              S="$(GH_TOKEN="$ARCHIVE_TOKEN" gh release view "$OLD" -R "$ARCHIVE_REPO" --json assets -q ".assets[] | select(.name == \"$(basename "$F")\") | .size")"
+              [ "$S" = "$(stat -c %s "$F")" ] || { echo "::error::$OLD: $(basename "$F") is not in the archive"; echo "archive: $OLD NOT moved (kept here)" >> "$SUM"; exit 1; }
+            done
+            gh release delete "$OLD" --yes --cleanup-tag
+            N=$((N + 1)); echo "moved to the private archive: $OLD" | tee -a "$SUM"
+          done
+          [ "$N" -gt 0 ] || echo "older releases: none" | tee -a "$SUM"
+          sed -i '1s/: started$/: done/' "$SUM"
+
+      - name: Status
+        if: always()
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          grep -q ': done$' "$SUM" 2>/dev/null || sed -i '1s/: started$/: FAILED/' "$SUM" 2>/dev/null || echo "release: FAILED" > "$SUM"
+          .github/scripts/status.sh release "$SUM"
