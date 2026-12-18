@@ -63,6 +63,24 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.14.3" }
 
+      # The screen tests' Android runtimes (Robolectric 4.14.1: Android 14 and 15). Maven Central answers 429 to
+      # these large files from shared runners, so Robolectric's own download fails the tests: they are put where it
+      # looks first (the local Maven repository), from Google's mirror of Maven Central, checked by their sha512.
+      - name: Android runtimes for the screen tests
+        run: |
+          set -euo pipefail
+          M=https://maven-central.storage-download.googleapis.com/maven2/org/robolectric/android-all-instrumented
+          for V in 14-robolectric-10818077-i7 15-robolectric-12650502-i7; do
+            D="$HOME/.m2/repository/org/robolectric/android-all-instrumented/$V"; mkdir -p "$D"
+            for X in pom jar; do
+              F="$D/android-all-instrumented-$V.$X"
+              curl -fsSL --retry 5 --retry-delay 15 --retry-all-errors -o "$F.sha512" "$M/$V/android-all-instrumented-$V.$X.sha512"
+              curl -fsSL --retry 5 --retry-delay 15 --retry-all-errors -o "$F" "$M/$V/android-all-instrumented-$V.$X"
+              [ "$(sha512sum "$F" | cut -d' ' -f1)" = "$(tr -d ' \n' < "$F.sha512")" ] || { echo "::error::$V.$X: wrong sha512"; exit 1; }
+            done
+          done
+          echo "screen tests' Android runtimes: fetched and checked" | tee -a "$SUM"
+
       - name: Unit tests and compile (output kept private)
         run: |
           set -uo pipefail
