@@ -1,8 +1,12 @@
-run: https://github.com/Bhagirath-10/Flow/actions/runs/50257794975
-at: 2026-12-18T08:41:49Z  commit: 8d271c9a9997
+run: https://github.com/Bhagirath-10/Flow/actions/runs/50260939858
+at: 2026-12-18T09:02:06Z  commit: db3d8f28d990
 
-release tapflow 2.3.2 (20302): started
+release tapflow 2.3.2 (20302): done
 source commit: 9aecec4e15b3
 unit tests: 1550 run, 0 failed
 build: done
-check: WRONG signing key
+check: com.tapflow.app 2.3.2 (20302), signed with the app's key: OK
+sha256: 63b3ac32bd89acb4c730d06fce9bdfed9a27af5d90881c40fb577729a4fba57d, 25259955 bytes
+published: phone-v2.3.2 (TapFlow-2.3.2.apk)
+stable link: https://github.com/Bhagirath-10/Flow/releases/latest/download/TapFlow.apk
+older releases: none
