@@ -1,5 +1,5 @@
-run: https://github.com/Bhagirath-10/Flow/actions/runs/50240620959
-at: 2026-12-18T06:31:43Z  commit: cbe9db28d0dc
+run: https://github.com/Bhagirath-10/Flow/actions/runs/50257519422
+at: 2026-12-18T08:31:45Z  commit: fccbd5724658
 
 check
 
@@ -7,11 +7,11 @@ secrets set:
   PRIVATE_TOKEN: no
   OLD_TOKEN: yes
   NEW_TOKEN: yes
-  TAPFLOW_KEYSTORE_B64: no
-  TAPFLOW_KEYSTORE_PROPERTIES: no
-  SPACE_KEYSTORE_B64: no
-  SPACE_KEYSTORE_PROPERTIES: no
-  LOGIC_SIGNING_KEY: no
+  TAPFLOW_KEYSTORE_B64: yes
+  TAPFLOW_KEYSTORE_PROPERTIES: yes
+  SPACE_KEYSTORE_B64: yes
+  SPACE_KEYSTORE_PROPERTIES: yes
+  LOGIC_SIGNING_KEY: yes
   LOGIC_UPLOAD_TOKEN: no
   SUPPORT_TOKEN: no
   DEPLOY_HOOK_SECRET: no
