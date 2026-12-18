@@ -1,2 +1,2 @@
-hours 6
-label first-test
+hours 12
+label owner-test
