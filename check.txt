@@ -1,5 +1,5 @@
-run: https://github.com/Bhagirath-10/Flow/actions/runs/50257519422
-at: 2026-12-18T08:31:45Z  commit: fccbd5724658
+run: https://github.com/Bhagirath-10/Flow/actions/runs/50258971531
+at: 2026-12-18T08:41:26Z  commit: 0e8e05681d9f
 
 check
 
@@ -12,9 +12,9 @@ secrets set:
   SPACE_KEYSTORE_B64: yes
   SPACE_KEYSTORE_PROPERTIES: yes
   LOGIC_SIGNING_KEY: yes
-  LOGIC_UPLOAD_TOKEN: no
-  SUPPORT_TOKEN: no
-  DEPLOY_HOOK_SECRET: no
+  LOGIC_UPLOAD_TOKEN: yes
+  SUPPORT_TOKEN: yes
+  DEPLOY_HOOK_SECRET: yes
 
 private repositories (read / write) per token:
   OLD_TOKEN -> server-code: read+write
@@ -32,3 +32,4 @@ private repositories (read / write) per token:
 
 server healthz: {"ok":true,"version":"b8bb69907ea2"}
 deploy hook (unsigned call must be refused): HTTP 401
+support logs with SUPPORT_TOKEN: HTTP 200
