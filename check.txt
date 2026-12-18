@@ -1,0 +1,34 @@
+run: https://github.com/Bhagirath-10/Flow/actions/runs/50238138170
+at: 2026-12-18T06:13:10Z  commit: 3dc61df1986a
+
+check
+
+secrets set:
+  PRIVATE_TOKEN: no
+  OLD_TOKEN: yes
+  NEW_TOKEN: yes
+  TAPFLOW_KEYSTORE_B64: no
+  TAPFLOW_KEYSTORE_PROPERTIES: no
+  SPACE_KEYSTORE_B64: no
+  SPACE_KEYSTORE_PROPERTIES: no
+  LOGIC_SIGNING_KEY: no
+  LOGIC_UPLOAD_TOKEN: no
+  SUPPORT_TOKEN: no
+  DEPLOY_HOOK_SECRET: no
+
+private repositories (read / write) per token:
+  OLD_TOKEN -> server-code: read+write
+  OLD_TOKEN -> app-code: no
+  OLD_TOKEN -> space-code: no
+  OLD_TOKEN -> apk-archive: no
+  OLD_TOKEN -> logs-store: no
+  OLD_TOKEN -> admin-code: read+write
+  NEW_TOKEN -> server-code: read+write
+  NEW_TOKEN -> app-code: read+write
+  NEW_TOKEN -> space-code: read+write
+  NEW_TOKEN -> apk-archive: read+write
+  NEW_TOKEN -> logs-store: read+write
+  NEW_TOKEN -> admin-code: read+write
+
+server healthz: {"ok":true,"version":"b8bb69907ea2"}
+deploy hook (unsigned call must be refused): HTTP 401
