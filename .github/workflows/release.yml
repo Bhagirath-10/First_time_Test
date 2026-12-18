@@ -142,8 +142,13 @@ jobs:
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"; A="$RUNNER_TEMP/app.apk"
           B="$("$BT/aapt2" dump badging "$A" | head -1)"
           echo "$B" | grep -q "name='$PKG' versionCode='$CODE' versionName='$NAME'" || { echo "::error::not $PKG $NAME ($CODE): $B"; echo "check: WRONG package or version" >> "$SUM"; exit 1; }
-          G="$("$BT/apksigner" verify --print-certs "$A" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
-          [ "$G" = "$CERT" ] || { echo "::error::signed with another key ($G)"; echo "check: WRONG signing key" >> "$SUM"; exit 1; }
+          "$BT/apksigner" verify --print-certs "$A" > "$RUNNER_TEMP/signers.txt" 2>&1 || true
+          # "Signer #1 certificate SHA-256 digest: <hex>" (older build tools) or "Signer (…) certificate SHA-256 digest: <hex>".
+          G="$(grep -m1 -oiE 'certificate SHA-256 digest: [0-9a-f]{64}' "$RUNNER_TEMP/signers.txt" | awk '{print tolower($NF)}')"
+          if [ "$G" != "$CERT" ]; then
+            echo "::error::signed with another key (${G:-none read})"; grep -i 'digest\|error\|signer' "$RUNNER_TEMP/signers.txt" | head -8
+            echo "check: WRONG signing key (${G:-none read})" >> "$SUM"; exit 1
+          fi
           echo "check: $PKG $NAME ($CODE), signed with the app's key: OK" | tee -a "$SUM"
           echo "sha256: $(sha256sum "$A" | cut -c1-64), $(stat -c %s "$A") bytes" | tee -a "$SUM"
 
@@ -211,5 +216,5 @@ jobs:
         if: always()
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          grep -q ': done$' "$SUM" 2>/dev/null || sed -i '1s/: started$/: FAILED/' "$SUM" 2>/dev/null || echo "release: FAILED" > "$SUM"
+          head -1 "$SUM" 2>/dev/null | grep -q ': done$' || sed -i '1s/: started$/: FAILED/' "$SUM" 2>/dev/null || echo "release: FAILED" > "$SUM"
           .github/scripts/status.sh release "$SUM"

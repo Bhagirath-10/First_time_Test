@@ -83,5 +83,5 @@ jobs:
         if: always() && steps.go.outcome != 'skipped'
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          grep -q ': done$' "$SUM" 2>/dev/null || sed -i '1s/: started$/: FAILED/' "$SUM" 2>/dev/null || echo "deploy: FAILED" > "$SUM"
+          head -1 "$SUM" 2>/dev/null | grep -q ': done$' || sed -i '1s/: started$/: FAILED/' "$SUM" 2>/dev/null || echo "deploy: FAILED" > "$SUM"
           .github/scripts/status.sh deploy "$SUM"

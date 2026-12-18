@@ -148,5 +148,5 @@ jobs:
         if: always()
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          grep -q ': done$' "$SUM" 2>/dev/null || sed -i '1s/: started$/: FAILED/' "$SUM" 2>/dev/null || echo "logic: FAILED" > "$SUM"
+          head -1 "$SUM" 2>/dev/null | grep -q ': done$' || sed -i '1s/: started$/: FAILED/' "$SUM" 2>/dev/null || echo "logic: FAILED" > "$SUM"
           .github/scripts/status.sh logic "$SUM"
