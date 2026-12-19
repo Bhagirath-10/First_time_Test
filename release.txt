@@ -1,13 +1,13 @@
-run: https://github.com/Bhagirath-10/Flow/actions/runs/50376130799
-at: 2026-12-18T20:00:17Z  commit: 71a729c3a0dd
+run: https://github.com/Bhagirath-10/Flow/actions/runs/50439254555
+at: 2026-12-19T03:50:52Z  commit: d9ac9369dae0
 
-release space 1.3.4 (10304): done
-source commit: 9b8a14b7d249
-unit tests: 299 run, 0 failed
+release space 1.3.5 (10305): done
+source commit: 7e065100a8f2
+unit tests: 300 run, 0 failed
 build: done
-check: com.tapflow.space 1.3.4 (10304), signed with the app's key: OK
-sha256: 66a7e9badf08f52f9bb2f84b294855168eb01e7b746891050f42c7011a30f3dc, 4694340 bytes
-space-latest.json: {"version":"1.3.4","code":10304,"url":"https://github.com/Bhagirath-10/Flow/releases/download/space-v1.3.4/TapFlow-Space-1.3.4.apk","sha256":"66a7e9badf08f52f9bb2f84b294855168eb01e7b746891050f42c7011a30f3dc","size":4694340,"minCode":10303}
-published: space-v1.3.4 (TapFlow-Space-1.3.4.apk)
+check: com.tapflow.space 1.3.5 (10305), signed with the app's key: OK
+sha256: 412e807c69259fb89614c173ed03cb6dd3a2198171a8506b8141351297320787, 4682828 bytes
+space-latest.json: {"version":"1.3.5","code":10305,"url":"https://github.com/Bhagirath-10/Flow/releases/download/space-v1.3.5/TapFlow-Space-1.3.5.apk","sha256":"412e807c69259fb89614c173ed03cb6dd3a2198171a8506b8141351297320787","size":4682828,"minCode":10303}
+published: space-v1.3.5 (TapFlow-Space-1.3.5.apk)
 stable link: https://github.com/Bhagirath-10/Flow/releases/download/APK/TapFlow-Space.apk
-moved to the private archive: space-v1.3.3
+moved to the private archive: space-v1.3.4
